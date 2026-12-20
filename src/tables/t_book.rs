@@ -46,7 +46,13 @@ pub fn convert_json_to_t_book(input_path: String) {
     let books: Vec<Book> = serde_json::from_str(&json_data)
         .unwrap_or_else(|e| panic!("Error parsing json file {input_path}: {e}"));
 
-    let dt_data = books_to_byte_data(books);
+    let dt_data = books_to_byte_data(books)
+        .map_err(|e| {
+            io::Error::new(
+                e.kind(),
+                format!("Error converting parsed json to byte data for {input_path}:\n{e}"),
+            )
+        }).unwrap();
 
 
     let file_name = util::get_file_name(&input_path)
@@ -301,7 +307,7 @@ fn parse_from_file(path: &str) -> io::Result<String> {
 }
 
 //NOTE: code for converting from json to _dt-------------------------------------------------------
-fn books_to_byte_data(books: Vec<Book>) -> Vec<u8> {
+fn books_to_byte_data(books: Vec<Book>) -> Result<Vec<u8>, io::Error> {
     let mut bytes = Vec::new();
     let mut book_addresses: Vec<u16> = Vec::new();
 
@@ -319,6 +325,12 @@ fn books_to_byte_data(books: Vec<Book>) -> Vec<u8> {
     let bar = ProgressBar::new(book_count as u64).with_style(style);
 
     for book in books {
+        if bytes.len() > 65535 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("t_book byte buffer exceeds 16-bit addressing limit 65535 (actual length: {}. Shorten text or reduce books.", bytes.len())
+            ));
+        }
         //record the starting address for this book's name
         let name_address = bytes.len() as u16;
         //write the book's name at that address
@@ -327,6 +339,12 @@ fn books_to_byte_data(books: Vec<Book>) -> Vec<u8> {
         //end of string
         bytes.push(0x00);
 
+        if bytes.len() > 65535 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("t_book byte buffer exceeds 16-bit addressing limit 65535 (actual length: {}. Shorten text or reduce books.", bytes.len())
+            ));
+        }
         //record the starting address for this book's content
         let content_address = bytes.len() as u16;
 
@@ -349,7 +367,7 @@ fn books_to_byte_data(books: Vec<Book>) -> Vec<u8> {
         bytes[start..start + 2].copy_from_slice(&address.to_le_bytes());
     }
 
-    bytes
+    Ok(bytes)
 }
 
 //write all of the data from the book to the byte vector
@@ -460,5 +478,33 @@ fn write_lines(bytes: &mut Vec<u8>, page: &Page) {
         if line_idx + 1 != page.lines.len() {
             bytes.push(0x01);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Book, books_to_byte_data};
+
+    fn book_with_name_length(name_length: usize) -> Book {
+        Book {
+            id: 0,
+            name: "A".repeat(name_length),
+            pages: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn offset_accepts_u16_max_and_rejects_overflow() {
+        let bytes = books_to_byte_data(vec![book_with_name_length(65530)])
+            .expect("Content offset 65535 should fit");
+
+        let content_offset = u16::from_le_bytes([bytes[2], bytes[3]]);
+        assert_eq!(content_offset, u16::MAX);
+
+        let err = books_to_byte_data(vec![book_with_name_length(65531)])
+            .expect_err("Description offset 65536 should fail");
+
+        assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
+        assert!(err.to_string().contains("65536"), "{err}");
     }
 }

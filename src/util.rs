@@ -76,12 +76,18 @@ pub fn encode_string(s: &str) -> Vec<u8> {
 }
 
 /// Writes an array of bytes to a buffer, followed by a null byte, and return the address of the first byte written
-pub fn write_bytes_to_buffer(buffer: &mut Vec<u8>, bytes: Vec<u8>) -> u16 {
+pub fn write_bytes_to_buffer(buffer: &mut Vec<u8>, bytes: Vec<u8>) -> Result<u16, io::Error> {
+    if buffer.len() > 65535 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("String offset {} exceeds 16-bit addressing limit 65535.", buffer.len())
+        ));
+    }
     let address = buffer.len() as u16;
     buffer.extend_from_slice(&bytes);
     buffer.push(0);
 
-    address
+    Ok(address)
 }
 
 /// Gets the filename of the file at the given path.

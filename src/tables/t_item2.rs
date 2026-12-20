@@ -31,7 +31,13 @@ pub fn convert_json_to_t_items2(input_path: String) {
     let items: Vec<Item> = serde_json::from_str(&json_data)
         .unwrap_or_else(|e| panic!("Error parsing json file {input_path}: {e}"));
 
-    let dt_data = items_to_byte_data(items);
+    let dt_data = items_to_byte_data(items)
+        .map_err(|e| {
+            io::Error::new(
+                e.kind(),
+                format!("Error converting parsed json to byte data for {input_path}:\n{e}"),
+            )
+        }).unwrap();
 
     util::write_dt_to_file("t_item2".to_string(), &dt_data);
 }
@@ -91,7 +97,7 @@ fn parse_from_file(path: &str) -> io::Result<String> {
     Ok(json)
 }
 
-fn items_to_byte_data(items: Vec<Item>) -> Vec<u8> {
+fn items_to_byte_data(items: Vec<Item>) -> Result<Vec<u8>, io::Error> {
     let mut bytes = Vec::new();
     let mut item_addresses = Vec::new();
 
@@ -109,6 +115,13 @@ fn items_to_byte_data(items: Vec<Item>) -> Vec<u8> {
     let bar = ProgressBar::new(item_count as u64).with_style(style);
 
     for item in items {
+        if bytes.len() > 65535 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("t_item2 byte buffer exceeds 16-bit addressing limit 65535 (actual length: {}. Shorten text or reduce items.", bytes.len())
+            ));
+        }
+
         //record the starting address for this item's data
         let address = bytes.len() as u16;
         item_addresses.push(address);
@@ -122,10 +135,22 @@ fn items_to_byte_data(items: Vec<Item>) -> Vec<u8> {
         let desc_bytes = util::encode_string(&item.item_desc);
 
         //write the name to the buffer followed by a null byte
-        let name_address = util::write_bytes_to_buffer(&mut bytes, name_bytes);
+        let name_address = util::write_bytes_to_buffer(&mut bytes, name_bytes)
+            .map_err(|e| {
+                io::Error::new(
+                    e.kind(),
+                    format!("Writing t_item2 item {} name: {e}", item.item_id)
+                )
+            })?;
 
         //write the description to the buffer right after the name, again followed by a null byte
-        let desc_address = util::write_bytes_to_buffer(&mut bytes, desc_bytes);
+        let desc_address = util::write_bytes_to_buffer(&mut bytes, desc_bytes)
+            .map_err(|e| {
+                io::Error::new(
+                    e.kind(),
+                    format!("Writing t_item2 item {} description: {e}", item.item_id)
+                )
+            })?;
 
         //fill the address space for this item
         bytes[item_data_address_pos..item_data_address_pos + 2]
@@ -143,7 +168,7 @@ fn items_to_byte_data(items: Vec<Item>) -> Vec<u8> {
         bytes[start..start + 2].copy_from_slice(&address.to_le_bytes());
     }
 
-    bytes
+    Ok(bytes)
 }
 
 #[cfg(test)]
@@ -157,7 +182,7 @@ mod tests {
                 item_id: 0,
                 item_name: name.to_owned(),
                 item_desc: "Restores HP".to_owned(),
-            }]);
+            }]).unwrap_or_else(|e| panic!("{}", e));
 
             let record_offset = u16::from_le_bytes([bytes[0], bytes[1]]);
             let name_offset = u16::from_le_bytes([bytes[2], bytes[3]]);
@@ -174,5 +199,29 @@ mod tests {
 
             assert_eq!(&bytes[usize::from(desc_offset)..], b"Restores HP\0");
         }
+    }
+
+    fn item_with_name_length(name_length: usize) -> Item {
+        Item {
+            item_id: 0,
+            item_name: "A".repeat(name_length),
+            item_desc: "Restores HP".to_owned(),
+        }
+    }
+
+    #[test]
+    fn offset_accepts_u16_max_and_rejects_overflow() {
+        let bytes = items_to_byte_data(vec![item_with_name_length(65528)])
+            .expect("Description offset 65535 should fit");
+
+        let desc_offset = u16::from_le_bytes([bytes[4], bytes[5]]);
+        assert_eq!(desc_offset, 65535);
+        assert_eq!(&bytes[usize::from(desc_offset)..], b"Restores HP\0");
+
+        let err = items_to_byte_data(vec![item_with_name_length(65529)])
+            .expect_err("Description offset 65536 should fail");
+
+        assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
+        assert!(err.to_string().contains("65536"), "{err}");
     }
 }

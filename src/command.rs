@@ -1,6 +1,5 @@
 use clap::CommandFactory;
 use clap::{Parser, Subcommand};
-use std::fmt::Display;
 use std::process;
 
 use crate::tables::t_book;
@@ -36,38 +35,27 @@ pub fn run() {
     if let Some(command) = cli.command {
         match command {
             Commands::Book00ToJson { input_path } => {
-                run_function(t_book00::convert_t_book00_to_json_file, input_path);
+                t_book00::convert_t_book00_to_json_file(input_path);
             }
             Commands::BookToJson { input_path } => {
-                run_function(t_book::convert_t_book_to_json_file, input_path);
+                t_book::convert_t_book_to_json_file(input_path);
             }
             Commands::Item2ToJson { input_path } => {
-                run_function(t_item2::convert_t_items2_to_json_file, input_path);
+                t_item2::convert_t_items2_to_json_file(input_path);
             }
             Commands::JsonToBook00 { input_path } => {
-                run_function(t_book00::convert_json_to_t_book00, input_path);
+                t_book00::convert_json_to_t_book00(input_path);
             }
             Commands::JsonToBook { input_path } => {
-                run_function(t_book::convert_json_to_t_book, input_path);
+                t_book::convert_json_to_t_book(input_path);
             }
             Commands::JsonToItem2 { input_path } => {
-                run_function(t_item2::convert_json_to_t_items2, input_path);
+                t_item2::convert_json_to_t_items2(input_path);
             }
         }
     } else {
         Cli::command().print_help().unwrap();
         println!();
         process::exit(0);
-    }
-}
-
-fn run_function<T, E, F>(func: F, path: String)
-where
-    F: FnOnce(String) -> Result<T, E>,
-    E: std::error::Error + Display,
-{
-    if let Err(e) = func(path) {
-        eprintln!("Error: {}", e);
-        std::process::exit(1);
     }
 }

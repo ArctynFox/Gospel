@@ -1,10 +1,12 @@
 use encoding_rs::SHIFT_JIS;
-use std::io::{self, Read};
+use std::fs::File;
+use std::io::{self, Read, Write};
 use std::num::ParseIntError;
-use std::path::Path; //CP932 compatible
+use std::path::Path;
 
-//parse an arbitrary length u16 from a char array given the starting index,
-//return the tuple of (value, length)
+///parse an arbitrary length u16 from a char array given the starting index
+///
+///return the tuple of `(value, length)`
 pub fn parse_u16_from_chars(
     char_array: &[char],
     start_index: u16,
@@ -25,12 +27,14 @@ pub fn parse_u16_from_chars(
     Ok((values.parse::<u16>()?, values.len()))
 }
 
-//parse a string from the current position in a given buffer, ending at the given byte
+///parse a string from the current position in a given buffer, ending at the given byte.
+///
+/// Returns the String or an error if there was an unexpected EOF or the given reader had a length of 0.
 pub fn parse_string_until_byte<R: Read>(reader: &mut R, end_byte: u8) -> io::Result<String> {
     let mut buffer = Vec::new();
     let mut byte = [0u8; 1];
 
-    //read bytes from starting position until null byte
+    //read bytes from starting position until the given end_byte
     loop {
         let n = reader.read(&mut byte)?;
         if n == 0 {
@@ -45,42 +49,64 @@ pub fn parse_string_until_byte<R: Read>(reader: &mut R, end_byte: u8) -> io::Res
     decode_string(&buffer)
 }
 
+///Parses a string from the given reader's current position to `0x00`.
+///
+/// Returns the String or an error if the parse failed.
 pub fn parse_string<R: Read>(reader: &mut R) -> io::Result<String> {
     parse_string_until_byte(reader, b'\0')
 }
 
+/// Decodes a given byte buffer encoded in CP932 into a String.
 pub fn decode_string(buffer: &Vec<u8>) -> io::Result<String> {
-    //decode the string from CP932
     let (decoded, _, error) = SHIFT_JIS.decode(buffer);
     if error {
-        eprintln!("Error during decoding string. Bytes: {:?}", buffer);
+        return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("Error during decoding string. Bytes: {buffer:?}")
+        ));
     }
 
     Ok(decoded.into_owned())
 }
 
-//encode a string into a byte array using CP932
+/// Encodes a string into a byte array using CP932 encoding.
 pub fn encode_string(s: &str) -> Vec<u8> {
-    //encode a string into a byte array using CP932
     let (bytes, _, _) = SHIFT_JIS.encode(s);
     bytes.into_owned()
 }
 
-//write an array of bytes to a buffer, followed by a null byte, and return the address of the first
-//byte written
+/// Writes an array of bytes to a buffer, followed by a null byte, and return the address of the first byte written
 pub fn write_bytes_to_buffer(buffer: &mut Vec<u8>, bytes: Vec<u8>) -> u16 {
-    let address = bytes.len() as u16;
+    let address = buffer.len() as u16;
     buffer.extend_from_slice(&bytes);
     buffer.push(0);
 
     address
 }
 
+/// Gets the filename of the file at the given path.
 pub fn get_file_name(filepath: &str) -> Option<&str> {
     Path::new(filepath)
         .file_name()
         .and_then(|f| f.to_str())
         .map(|filename| filename.split('.').next().unwrap_or(filename))
+}
+
+pub fn write_json_to_file(file_name: String, data: &[u8]) {
+    write_data_to_file(file_name, "json".to_string(), &data);
+}
+
+pub fn write_dt_to_file(file_name: String, data: &[u8]) {
+    write_data_to_file(file_name, "_dt".to_string(), &data);
+}
+
+pub fn write_data_to_file(file_name: String, file_extension: String, data: &[u8]) {
+    let mut file = File::create(format!("{file_name}.{file_extension}"))
+    .unwrap_or_else(|e| panic!("Error creating file: {e}"));
+    file.write_all(data)
+        .unwrap_or_else(|e| panic!("Error writing to file: {e}"));
+    file.flush()
+        .unwrap_or_else(|e| panic!("Error saving file: {e}"));
 }
 
 //NOTE: tests

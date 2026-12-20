@@ -2,10 +2,11 @@ use indicatif::{ProgressBar, ProgressStyle};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::fs::File;
-use std::io::{self, Read, Seek, SeekFrom, Write}; //CP932 compatible
-use std::process;
+use std::io::{self, Read, Seek, SeekFrom}; //CP932 compatible
 
 use crate::util;
+
+const FILE_NAME: &str = "t_book00";
 
 #[derive(Serialize, Deserialize)]
 struct BookReference {
@@ -16,40 +17,23 @@ struct BookReference {
     book_id: u16,
 }
 
-pub fn convert_t_book00_to_json_file(input_path: String) -> io::Result<()> {
-    let table_data = parse_from_file(&input_path)?;
-    let file_name = util::get_file_name(&input_path);
+pub fn convert_t_book00_to_json_file(input_path: String) {
+    let table_data = parse_from_file(&input_path)
+        .unwrap_or_else(|e| panic!("Error parsing json file {input_path}: {e}"));
 
-    if let Some(s) = file_name {
-        let mut output = File::create(format!("{}.json", s))?;
-        output.write_all(table_data.as_bytes())?;
-        output.flush()?;
-
-        Ok(())
-    } else {
-        println!("Not a valid file path.");
-        process::exit(1);
-    }
+    util::write_json_to_file(FILE_NAME.to_string(), &table_data.into_bytes());
 }
 
-pub fn convert_json_to_t_book00(input_path: String) -> io::Result<()> {
-    let json_data = fs::read_to_string(&input_path)?;
-    let file_name = util::get_file_name(&input_path);
+pub fn convert_json_to_t_book00(input_path: String) {
+    let json_data = fs::read_to_string(&input_path)
+        .unwrap_or_else(|e| panic!("Error reading json file {input_path}: {e}"));
+
     let book_references: Vec<BookReference> = serde_json::from_str(&json_data)
-        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+        .unwrap_or_else(|e| panic!("Error parsing json file {input_path}: {e}"));
 
     let dt_data = book00_to_byte_data(book_references);
 
-    if let Some(s) = file_name {
-        let mut output = File::create(format!("{}._dt", s))?;
-        output.write_all(&dt_data)?;
-        output.flush()?;
-
-        Ok(())
-    } else {
-        println!("Not a valid file path.");
-        process::exit(1);
-    }
+    util::write_dt_to_file(FILE_NAME.to_string(), &dt_data);
 }
 
 fn parse_from_file(path: &str) -> io::Result<String> {
@@ -114,7 +98,7 @@ fn parse_from_file(path: &str) -> io::Result<String> {
         bar.inc(1);
     }
 
-    serde_json::to_string_pretty(&book_references).map_err(std::io::Error::other)
+    serde_json::to_string_pretty(&book_references).map_err(io::Error::other)
 }
 
 fn book00_to_byte_data(book_references: Vec<BookReference>) -> Vec<u8> {

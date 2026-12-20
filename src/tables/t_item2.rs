@@ -2,46 +2,38 @@ use indicatif::{ProgressBar, ProgressStyle};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::fs::File;
-use std::io::{self, Read, Seek, SeekFrom, Write}; //CP932 compatible
-use std::process;
+use std::io::{self, Read, Seek, SeekFrom}; //CP932 compatible
 
 use crate::util;
 
 #[derive(Serialize, Deserialize)]
 struct Item {
-    //FC item table doesn't have item IDs but I add them to the json to make it more readable
+    //FC item table doesn't have item IDs; they are added to increase readability of the resulting json data and for referencing unreadable data by the last known id
     item_id: u16,
     item_name: String,
     item_desc: String,
 }
 
-pub fn convert_t_items2_to_json_file(input_path: String) -> io::Result<()> {
-    let table_data = parse_from_file(&input_path)?;
-    let file_name = util::get_file_name(&input_path);
+pub fn convert_t_items2_to_json_file(input_path: String) {
+    let file_name = util::get_file_name(&input_path)
+        .unwrap_or_else(|| panic!("Error getting file name for {input_path}"))
+        .to_string();
 
-    if let Some(s) = file_name {
-        let mut output = File::create(format!("{}.json", s))?;
-        output.write_all(table_data.as_bytes())?;
-        output.flush()?;
+    let table_data = parse_from_file(&input_path)
+        .unwrap_or_else(|e| panic!("Error parsing _dt file {input_path}: {e}"));
 
-        Ok(())
-    } else {
-        println!("Not a valid file path.");
-        process::exit(1);
-    }
+    util::write_json_to_file(file_name, &table_data.into_bytes());
 }
 
-pub fn convert_json_to_t_items2(input_path: String) -> io::Result<()> {
-    let json_data = fs::read_to_string(&input_path)?;
+pub fn convert_json_to_t_items2(input_path: String) {
+    let json_data = fs::read_to_string(&input_path)
+        .unwrap_or_else(|e| panic!("Error reading json file {input_path}: {e}"));
     let items: Vec<Item> = serde_json::from_str(&json_data)
-        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+        .unwrap_or_else(|e| panic!("Error parsing json file {input_path}: {e}"));
 
     let dt_data = items_to_byte_data(items);
 
-    let mut file = File::create("t_item2._dt")?;
-    file.write_all(&dt_data)?;
-
-    Ok(())
+    util::write_dt_to_file("t_item2".to_string(), &dt_data);
 }
 
 fn parse_from_file(path: &str) -> io::Result<String> {
@@ -152,4 +144,35 @@ fn items_to_byte_data(items: Vec<Item>) -> Vec<u8> {
     }
 
     bytes
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Item, items_to_byte_data};
+
+    #[test]
+    fn variable_length_data_pointers_track_encoded_positions() {
+        for (name, expected_desc_offset) in [("Potion", 13u16), ("Hi-Potion", 16u16)] {
+            let bytes = items_to_byte_data(vec![Item {
+                item_id: 0,
+                item_name: name.to_owned(),
+                item_desc: "Restores HP".to_owned(),
+            }]);
+
+            let record_offset = u16::from_le_bytes([bytes[0], bytes[1]]);
+            let name_offset = u16::from_le_bytes([bytes[2], bytes[3]]);
+            let desc_offset = u16::from_le_bytes([bytes[4], bytes[5]]);
+
+            assert_eq!(record_offset, 2);
+            assert_eq!(name_offset, 6, "name pointer for {name}");
+            assert_eq!(desc_offset, expected_desc_offset, "description pointer for {name}");
+
+            assert_eq!(
+                &bytes[usize::from(name_offset)..usize::from(desc_offset)],
+                format!("{name}\0").as_bytes()
+            );
+
+            assert_eq!(&bytes[usize::from(desc_offset)..], b"Restores HP\0");
+        }
+    }
 }

@@ -97,7 +97,7 @@ fn parse_from_file(path: &str) -> io::Result<String> {
     Ok(json)
 }
 
-fn items_to_byte_data(items: Vec<Item>) -> Result<Vec<u8>, io::Error> {
+fn items_to_byte_data(items: Vec<Item>) -> io::Result<Vec<u8>> {
     let mut bytes = Vec::new();
     let mut item_addresses = Vec::new();
 
@@ -131,8 +131,18 @@ fn items_to_byte_data(items: Vec<Item>) -> Result<Vec<u8>, io::Error> {
         bytes.resize(item_data_address_pos + 4, 0);
 
         //encode the name and description in CP932
-        let name_bytes = util::encode_string(&item.item_name);
-        let desc_bytes = util::encode_string(&item.item_desc);
+        let name_bytes = util::encode_string(&item.item_name)
+            .map_err(|e| {
+                io::Error::new(
+                    e.kind(),
+                    format!("Error encoding item name \"{}\" for id {}: {e}", item.item_name, item.item_id))
+            })?;
+        let desc_bytes = util::encode_string(&item.item_desc)
+            .map_err(|e| {
+                io::Error::new(
+                    e.kind(),
+                    format!("Error encoding item description \"{}\" for id {}: {e}", item.item_desc, item.item_id))
+            })?;
 
         //write the name to the buffer followed by a null byte
         let name_address = util::write_bytes_to_buffer(&mut bytes, name_bytes)

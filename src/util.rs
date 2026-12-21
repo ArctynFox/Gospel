@@ -70,13 +70,27 @@ pub fn decode_string(buffer: &Vec<u8>) -> io::Result<String> {
 }
 
 /// Encodes a string into a byte array using CP932 encoding.
-pub fn encode_string(s: &str) -> Vec<u8> {
-    let (bytes, _, _) = SHIFT_JIS.encode(s);
-    bytes.into_owned()
+pub fn encode_string(s: &str) -> io::Result<Vec<u8>> {
+    let mut utf8 = [0; 4];
+    s.chars().enumerate()
+        .map(|(index, char)| {
+        let (encoded_char, _, has_encoding_error) = SHIFT_JIS.encode(char.encode_utf8(&mut utf8));
+            if has_encoding_error {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    format!("Unrepresentable character {char:?} at index {index:?}")
+                ))
+            }
+            Ok(encoded_char.into_owned())
+    })
+        .try_fold(Vec::new(), |mut bytes, next| {
+            bytes.extend(next?);
+            Ok(bytes)
+        })
 }
 
 /// Writes an array of bytes to a buffer, followed by a null byte, and return the address of the first byte written
-pub fn write_bytes_to_buffer(buffer: &mut Vec<u8>, bytes: Vec<u8>) -> Result<u16, io::Error> {
+pub fn write_bytes_to_buffer(buffer: &mut Vec<u8>, bytes: Vec<u8>) -> io::Result<u16> {
     if buffer.len() > 65535 {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -125,7 +139,7 @@ mod tests {
     fn try_parse_u16() {
         let test_string: Vec<char> = "af-fs#241Fawx".chars().collect();
         let start_index = 6;
-        let value = parse_u16_from_chars(&test_string, start_index).unwrap();
+        let value = parse_u16_from_chars(&test_string, start_index).expect("u16 should be parseable from input string");
         assert_eq!(value, (241, 3));
     }
 
@@ -133,15 +147,15 @@ mod tests {
     fn try_parse_u16_jp() {
         let test_string: Vec<char> = "何とか#241Fうんたらかんたら".chars().collect();
         let start_index = 4;
-        let value = parse_u16_from_chars(&test_string, start_index).unwrap();
+        let value = parse_u16_from_chars(&test_string, start_index).expect("u16 should be parseable from input string");
         assert_eq!(value, (241, 3));
     }
 
     #[test]
     fn cp932_round_trip() {
         let test_string = "なんといっても日本語だぜ/No matter what you say, it's English";
-        let test_encoded = encode_string(test_string);
-        let test_decoded = decode_string(&test_encoded).unwrap();
+        let test_encoded = encode_string(test_string).expect("Encoded string should be valid");
+        let test_decoded = decode_string(&test_encoded).expect("Decoded string should be valid");
         assert_eq!(test_string, test_decoded);
     }
 }

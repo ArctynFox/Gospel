@@ -7,6 +7,23 @@ use std::process;
 
 use crate::util;
 
+const BYTE_END_OF_STRING: u8 = 0x00;
+const BYTE_END_OF_LINE: u8 = 0x01;
+const BYTE_END_OF_PAGE: u8 = 0x02;
+const BYTE_WAIT_FOR_INPUT: u8 = 0x03;
+const BYTE_COLOR_CHANGE: u8 = 0x07;
+const BYTE_FORMATTING_CHANGE: u8 = b'#';
+const BYTE_IMAGE: u8 = b'F';
+const BYTE_IMAGE_X_POS: u8 = b'x';
+const BYTE_IMAGE_Y_POS: u8 = b'y';
+
+const JSON_FORMATTING_CHANGE_OPEN: char = '<';
+const JSON_FORMATTING_CHANGE_SEPARATOR: char = ':';
+const JSON_FORMATTING_SIZE_CHANGE: char = 'S';
+const JSON_FORMATTING_RUBY: char = 'R';
+const JSON_FORMATTING_COLOR: char = 'C';
+const JSON_FORMATTING_CHANGE_CLOSE: char = '>';
+
 #[derive(Serialize, Deserialize)]
 struct Book {
     id: u16,
@@ -15,11 +32,16 @@ struct Book {
 }
 
 #[derive(Serialize, Deserialize)]
+struct Image {
+    x: Option<u16>,
+    y: Option<u16>,
+    face_id: Option<u16>
+}
+
+#[derive(Serialize, Deserialize)]
 struct Page {
     id: u8,
-    image_x: Option<u16>,
-    image_y: Option<u16>,
-    image_id: Option<u16>,
+    image: Image,
     lines: Vec<Line>,
 }
 
@@ -50,10 +72,10 @@ pub fn convert_json_to_t_book(input_path: String) {
         .map_err(|e| {
             io::Error::new(
                 e.kind(),
-                format!("Error converting parsed json to byte data for {input_path}:\n{e}"),
+                format!("Error converting parsed json to byte data for {input_path}:\n\t{e}"),
             )
-        }).unwrap();
-
+        })
+        .unwrap();
 
     let file_name = util::get_file_name(&input_path)
         .unwrap_or_else(|| panic!("Error getting file name for {input_path}"))
@@ -61,6 +83,23 @@ pub fn convert_json_to_t_book(input_path: String) {
 
     util::write_dt_to_file(file_name, &dt_data);
 }
+
+//-----START Helper functions-----
+fn get_json_formatter_prefix(formatting_char: char) -> String {
+    format!("{}{}{}",
+        JSON_FORMATTING_CHANGE_OPEN,
+        formatting_char,
+        JSON_FORMATTING_CHANGE_SEPARATOR
+    )
+}
+
+fn get_json_formatter(formatting_char: char, values: &[&str]) -> String {
+    format!("{}{}{}",
+            get_json_formatter_prefix(formatting_char),
+            values.join(";"),
+            JSON_FORMATTING_CHANGE_CLOSE)
+}
+//-----END Helper functions-----
 
 //NOTE: code for converting from _dt to json-------------------------------------------------------
 
@@ -81,7 +120,13 @@ fn read_line(file: &mut File, page: &mut Page, line_id: u8) -> io::Result<(Line,
     let address_bytes: [u8; 2] = (file.stream_position()? as u16).to_le_bytes();
 
     //get the string data of the line.
-    let (line_string_unformatted, read_status) = parse_line_bytes(file).unwrap();
+    let (line_string_unformatted, read_status) = parse_line_bytes(file)
+        .map_err(|e| {
+            io::Error::new(
+                e.kind(),
+                format!("in line {}: {e}", line.id),
+            )
+        })?;
 
     let line_chars_unformatted: Vec<char> = line_string_unformatted.chars().collect();
 
@@ -91,8 +136,17 @@ fn read_line(file: &mut File, page: &mut Page, line_id: u8) -> io::Result<(Line,
         match c {
             '\u{0003}' => {}
             '\u{07}' => {
-                line.text
-                    .extend(format!("<C:{}>", line_chars_unformatted[i + 1] as u8).chars());
+                let color_operand = line_chars_unformatted.get(i + 1).copied().ok_or_else(|| {
+                    io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        format!("in line {}: color opcode is missing an operand", line.id)
+                    )
+                })?;
+                let color = (color_operand as u8).to_string();
+                line.text.push_str(&get_json_formatter(
+                        JSON_FORMATTING_COLOR,
+                        &[color.as_str()]
+                    ));
                 i += 1;
             }
             '\u{0023}' => {
@@ -121,22 +175,27 @@ fn parse_line_bytes(reader: &mut File) -> io::Result<(String, ReadStatus)> {
 
     //read bytes from starting position until an end of line, page, book, or file occurs
     loop {
-        let n = reader.read(&mut byte)?;
+        let n = reader.read(&mut byte).map_err(|e| {
+            io::Error::new(
+                e.kind(),
+                format!("Error reading line bytes: {e}"),
+            )
+        })?;
         //end of file
         if n == 0 {
-            return Ok((util::decode_string(&buffer).unwrap(), ReadStatus::EndBook));
+            return Ok((util::decode_string(&buffer)?, ReadStatus::EndBook));
         }
         //end of book
-        if byte[0] == 0x00 {
-            return Ok((util::decode_string(&buffer).unwrap(), ReadStatus::EndBook));
+        if byte[0] == BYTE_END_OF_STRING {
+            return Ok((util::decode_string(&buffer)?, ReadStatus::EndBook));
         }
         //end of line
-        if byte[0] == 0x01 {
-            return Ok((util::decode_string(&buffer).unwrap(), ReadStatus::Continue));
+        if byte[0] == BYTE_END_OF_LINE {
+            return Ok((util::decode_string(&buffer)?, ReadStatus::Continue));
         }
         //end of page
-        if byte[0] == 0x02 {
-            return Ok((util::decode_string(&buffer).unwrap(), ReadStatus::EndPage));
+        if byte[0] == BYTE_END_OF_PAGE {
+            return Ok((util::decode_string(&buffer)?, ReadStatus::EndPage));
         }
         buffer.push(byte[0]);
     }
@@ -151,8 +210,8 @@ fn handle_formatting(
     address_bytes: &[u8; 2],
     start_index: u16,
 ) -> io::Result<usize> {
-    if line_chars_unformatted[start_index as usize] == 'F' {
-        page.image_id = Some(0xFFF);
+    if line_chars_unformatted[start_index as usize] == BYTE_IMAGE as char {
+        page.image.face_id = Some(0xFFF);
         return Ok(1);
     }
 
@@ -161,31 +220,36 @@ fn handle_formatting(
     match line_chars_unformatted[start_index as usize + length] {
         //F, image/face id
         '\u{0046}' => {
-            page.image_id = Some(value);
+            page.image.face_id = Some(value);
             Ok(length + 1)
         }
         //S, text size
         '\u{0053}' => {
-            line.text.extend(format!("<S:{}>", value).chars());
+            line.text.push_str(&get_json_formatter(
+                JSON_FORMATTING_SIZE_CHANGE,
+                &[value.to_string().as_str()]
+            ));
             Ok(2)
         }
-        //R, katakana, only used in JP
+        //R, ruby, only used in JP
         '\u{0052}' => {
             util::parse_u16_from_chars(line_chars_unformatted, start_index).unwrap();
-            let (katakana, k_length) =
+            let (ruby_text, k_length) =
                 read_substring_until_hash(line_chars_unformatted, start_index + length as u16 + 1);
-            line.text
-                .extend(format!("<R:{};{}>", value, katakana).chars());
+            line.text.push_str(&get_json_formatter(
+                        JSON_FORMATTING_RUBY,
+                        &[value.to_string().as_str(), ruby_text.as_str()]
+            ));
             Ok(length + k_length + 1)
         }
         //x position of face/image
         '\u{0078}' => {
-            page.image_x = Some(value);
+            page.image.x = Some(value);
             Ok(length + 1)
         }
         //y position of face/image
         '\u{0079}' => {
-            page.image_y = Some(value);
+            page.image.y = Some(value);
             Ok(length + 1)
         }
         _ => panic!(
@@ -200,28 +264,31 @@ fn handle_formatting(
 //read a substring of the chars list until the '#' character
 //return tuple (substring, length)
 fn read_substring_until_hash(chars: &[char], start_index: u16) -> (String, usize) {
-    let mut katakana_string: String = String::new();
+    let mut ruby_string: String = String::new();
     let mut length: usize = 0;
     for i in start_index as usize..chars.len() {
-        if chars[i] == '#' {
+        if chars[i] == BYTE_FORMATTING_CHANGE as char {
             length += 1;
-            return (katakana_string, length);
+            return (ruby_string, length);
         } else {
-            katakana_string.push(chars[i]);
+            ruby_string.push(chars[i]);
             length += 1;
         }
     }
-    return (katakana_string, length);
+    return (ruby_string, length);
 }
 
-//read all of the lines for one page out and add them to a page, return the page and a bool
-//determining whether or not the book is done
+/// Read all the lines for one page out and add them to a page.
+///
+/// Return a result of a tuple with the page and a bool determining whether the book is done.
 fn read_page(file: &mut File, page_id: u8) -> io::Result<(Page, bool)> {
     let mut page = Page {
         id: page_id,
-        image_x: None,
-        image_y: None,
-        image_id: None,
+        image: Image {
+            x: None,
+            y: None,
+            face_id: None
+        },
         lines: Vec::new(),
     };
     let mut line_id = 0;
@@ -303,11 +370,11 @@ fn parse_from_file(path: &str) -> io::Result<String> {
         bar.inc(1);
     }
 
-    serde_json::to_string_pretty(&books).map_err(std::io::Error::other)
+    serde_json::to_string_pretty(&books).map_err(io::Error::other)
 }
 
 //NOTE: code for converting from json to _dt-------------------------------------------------------
-fn books_to_byte_data(books: Vec<Book>) -> Result<Vec<u8>, io::Error> {
+fn books_to_byte_data(books: Vec<Book>) -> io::Result<Vec<u8>> {
     let mut bytes = Vec::new();
     let mut book_addresses: Vec<u16> = Vec::new();
 
@@ -325,33 +392,49 @@ fn books_to_byte_data(books: Vec<Book>) -> Result<Vec<u8>, io::Error> {
     let bar = ProgressBar::new(book_count as u64).with_style(style);
 
     for book in books {
-        if bytes.len() > 65535 {
+        if bytes.len() > u16::MAX as usize {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                format!("t_book byte buffer exceeds 16-bit addressing limit 65535 (actual length: {}. Shorten text or reduce books.", bytes.len())
+                format!(
+                    "t_book byte buffer exceeds 16-bit addressing limit 65535 (actual length: {}. Shorten text or reduce books.",
+                    bytes.len()
+                ),
             ));
         }
         //record the starting address for this book's name
         let name_address = bytes.len() as u16;
         //write the book's name at that address
-        let name_bytes = util::encode_string(&book.name);
+        let name_bytes = util::encode_string(&book.name).map_err(|e| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("Error encoding name \"{}\": {:?}", book.name, e),
+            )
+        })?;
         bytes.extend(name_bytes);
         //end of string
-        bytes.push(0x00);
+        bytes.push(BYTE_END_OF_STRING);
 
-        if bytes.len() > 65535 {
+        if bytes.len() > u16::MAX as usize {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                format!("t_book byte buffer exceeds 16-bit addressing limit 65535 (actual length: {}. Shorten text or reduce books.", bytes.len())
+                format!(
+                    "t_book byte buffer exceeds 16-bit addressing limit 65535 (actual length: {}. Shorten text or reduce books.",
+                    bytes.len()
+                ),
             ));
         }
         //record the starting address for this book's content
         let content_address = bytes.len() as u16;
 
         //encode each page line by line
-        write_pages(&mut bytes, &book);
+        write_pages(&mut bytes, &book).map_err(|e| {
+            io::Error::new(
+                e.kind(),
+                format!("in book {}: {:?}", book.id, e),
+            )
+        })?;
         //end of book
-        bytes.push(0x00);
+        bytes.push(BYTE_END_OF_STRING);
 
         //add the address of the book name and book content to the addresses list
         book_addresses.push(name_address);
@@ -370,68 +453,79 @@ fn books_to_byte_data(books: Vec<Book>) -> Result<Vec<u8>, io::Error> {
     Ok(bytes)
 }
 
-//write all of the data from the book to the byte vector
-fn write_pages(bytes: &mut Vec<u8>, book: &Book) {
+//write all the data from the book to the byte vector
+fn write_pages(bytes: &mut Vec<u8>, book: &Book) -> io::Result<()> {
     for (page_idx, page) in book.pages.iter().enumerate() {
         //encode image info at start of page if present
         //image x data
-        if let Some(x) = page.image_x {
-            bytes.push(0x23);
-            for b in x.to_string().as_bytes() {
-                bytes.push(*b);
+        if let Some(x) = page.image.x {
+            bytes.push(BYTE_FORMATTING_CHANGE);
+            for x_coordinates in x.to_string().as_bytes() {
+                bytes.push(*x_coordinates);
             }
-            bytes.push(0x78); // x position
+            bytes.push(BYTE_IMAGE_X_POS);
         }
         //image y data
-        if let Some(y) = page.image_y {
-            bytes.push(0x23);
-            for b in y.to_string().as_bytes() {
-                bytes.push(*b);
+        if let Some(y) = page.image.y {
+            bytes.push(BYTE_FORMATTING_CHANGE);
+            for y_coordinate in y.to_string().as_bytes() {
+                bytes.push(*y_coordinate);
             }
-            bytes.push(0x79); // y position
+            bytes.push(BYTE_IMAGE_Y_POS);
         }
         //image face data
-        if let Some(image_id) = page.image_id {
-            bytes.push(0x23); // formatting change
+        if let Some(image_id) = page.image.face_id {
+            bytes.push(BYTE_FORMATTING_CHANGE);
             if image_id != 0xFFF {
-                for b in image_id.to_string().as_bytes() {
-                    bytes.push(*b);
+                for image_id_bytes in image_id.to_string().as_bytes() {
+                    bytes.push(*image_id_bytes);
                 }
             }
-            bytes.push(0x46); // 'F' for face/image
+            bytes.push(BYTE_IMAGE);
         }
 
-        //write all of the lines of the page to the byte vector, handling formatting
+        //write all the lines of the page to the byte vector, handling formatting
         //appropriately
-        write_lines(bytes, &page);
+        write_lines(bytes, &page).map_err(|e| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("in page \"{}\": {:?}", page.id, e),
+            )
+        })?;
 
         //end of page if not last page of book
         if page_idx + 1 != book.pages.len() {
-            bytes.push(0x02);
-            bytes.push(0x03);
+            bytes.push(BYTE_END_OF_PAGE);
+            bytes.push(BYTE_WAIT_FOR_INPUT);
         }
     }
+
+    Ok(())
 }
 
 //write the given line's text to the given byte vector, then mark the end of the line if it's not
 //the last line of the page
-fn write_lines(bytes: &mut Vec<u8>, page: &Page) {
+fn write_lines(bytes: &mut Vec<u8>, page: &Page) -> io::Result<()> {
     for (line_idx, line) in page.lines.iter().enumerate() {
         let mut i = 0;
         while i < line.text.len() {
             let remainder = &line.text[i..];
-            if let Some(rest) = remainder.strip_prefix("<C:") {
+            if let Some(rest) = remainder.strip_prefix(get_json_formatter_prefix(JSON_FORMATTING_COLOR).as_str()) {
                 //color change ('<C:number>')
                 // push color change byte
-                bytes.push(0x07);
+                bytes.push(BYTE_COLOR_CHANGE);
 
                 // find number after <C:
                 let num_str: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
 
-                let number = num_str.parse::<u8>().unwrap_or_else(|e| {
-                    println!("Failed to parse string to u8: From {}; {}", line.text, e);
-                    process::exit(1);
-                });
+                let number = num_str.parse::<u8>().map_err(|e| {
+                    io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        format!("in line {}: Failed to parse string \"{}\" to u8: {}",
+                                line.id, num_str, e
+                        ),
+                    )
+                })?;
 
                 bytes.push(number);
 
@@ -442,48 +536,66 @@ fn write_lines(bytes: &mut Vec<u8>, page: &Page) {
                     .map(|c| c.len_utf8())
                     .sum::<usize>()
                     + 1; // +1 for '>'
-            } else if remainder.starts_with("<S:") {
-                //size change ('<S:number>')
-                // existing size change handling
-                bytes.push(0x23); //#
-                bytes.push(remainder.as_bytes()[3]);
-                bytes.push(0x53); //S
+            } else if remainder.starts_with(get_json_formatter_prefix(JSON_FORMATTING_SIZE_CHANGE).as_str()) {
+                //size change ('<S:<single-digit number>>') maps to #<u8>S
+                bytes.extend([
+                    BYTE_FORMATTING_CHANGE,
+                    remainder.as_bytes()[3],
+                    JSON_FORMATTING_SIZE_CHANGE as u8
+                ]);
                 i += 5; // same as before
-            } else if remainder.starts_with("<R:") {
-                //katakana ('<R:number;text>')
-                bytes.push(0x23); //#
+            } else if remainder.starts_with(get_json_formatter_prefix(JSON_FORMATTING_RUBY).as_str()) {
+                //ruby ('<R:number;text>')
+                bytes.push(BYTE_FORMATTING_CHANGE);
                 let (value, v_length) =
                     util::parse_u16_from_chars(&remainder.chars().collect::<Vec<char>>(), 3)
-                        .unwrap();
-                bytes.extend(util::encode_string(&value.to_string()));
-                bytes.push(0x52); //R
-                let katakana_then_remainder = remainder.split(';').collect::<Vec<_>>()[1];
-                let katakana = katakana_then_remainder.split('>').collect::<Vec<_>>()[0];
-                let katakana_encoded = util::encode_string(katakana);
-                bytes.extend(katakana_encoded);
-                bytes.push(0x23); //#
-                i += katakana.len() + v_length + 5;
+                        .map_err(|e| {
+                            io::Error::new(
+                                io::ErrorKind::InvalidInput,
+                                format!(
+                                    "in line {} \"{}\": Failed to parse string \"{}\" to u16: {}",
+                                    line.id, line.text, remainder, e
+                                ),
+                            )
+                        })?;
+                bytes.extend(util::encode_string(&value.to_string())?);
+                bytes.push(JSON_FORMATTING_RUBY as u8);
+                let ruby_text = remainder.split(';').collect::<Vec<_>>()[1]
+                    .split('>').collect::<Vec<_>>()[0];
+                let ruby_encoded = util::encode_string(ruby_text);
+                bytes.extend(ruby_encoded?);
+                bytes.push(BYTE_FORMATTING_CHANGE);
+                i += ruby_text.len() + v_length + 5;
             } else {
                 //normal text
                 // push normal character as CP932-encoded byte
                 let mut iter = remainder.chars();
-                if let Some(c) = iter.next() {
-                    let b = util::encode_string(&c.to_string());
+                if let Some(normal_char) = iter.next() {
+                    let b = util::encode_string(&normal_char.to_string()).map_err(|e| {
+                        io::Error::new(
+                            io::ErrorKind::InvalidInput,
+                            format!(
+                                "in line {} \"{}\": Failed to encode char {normal_char} in CP932: {}",
+                                line.id, line.text, e
+                            ),
+                        )
+                    })?;
                     bytes.extend(b);
-                    i += c.len_utf8();
+                    i += normal_char.len_utf8();
                 }
             }
         }
         // end of line if not last line of page
         if line_idx + 1 != page.lines.len() {
-            bytes.push(0x01);
+            bytes.push(BYTE_END_OF_LINE);
         }
     }
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Book, books_to_byte_data};
+    use super::{books_to_byte_data, get_json_formatter, Book};
 
     fn book_with_name_length(name_length: usize) -> Book {
         Book {
@@ -506,5 +618,16 @@ mod tests {
 
         assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
         assert!(err.to_string().contains("65536"), "{err}");
+    }
+
+    #[test]
+    fn formatting_delimiter_accepts_any_number_of_values() {
+        let single_value: &[&str] = &["1"];
+        let multiple_values: &[&str] = &["3", "かな"];
+        let format_type_1: char = 'R';
+        let format_type_2: char = 'S';
+        assert_eq!(get_json_formatter(format_type_1, multiple_values), "<R:3;かな>");
+        assert_eq!(get_json_formatter(format_type_2, single_value), "<S:1>");
+
     }
 }

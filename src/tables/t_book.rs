@@ -3,7 +3,6 @@ use serde::{Deserialize, Serialize};
 use std::fs;
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom}; //CP932 compatible
-use std::process;
 
 use crate::util;
 
@@ -359,7 +358,7 @@ fn parse_from_file(path: &str) -> io::Result<String> {
 
         //seek to the name
         file.seek(SeekFrom::Start(name_addr as u64))?;
-        let title = util::parse_string(&mut file)?;
+        let title = util::parse_string_until_null_byte(&mut file)?;
         //seek to the content
         file.seek(SeekFrom::Start(content_addr as u64))?;
         let book = read_book(&mut file, book_id, title)?;

@@ -6,6 +6,8 @@ use std::io::{self, Read, Seek, SeekFrom}; //CP932 compatible
 
 use crate::util;
 
+const DATA_POINTER_ADDRESS_SIZE: usize = 2;
+
 #[derive(Serialize, Deserialize)]
 struct Item {
     //FC item table doesn't have item IDs; they are added to increase readability of the resulting json data and for referencing unreadable data by the last known id
@@ -73,10 +75,10 @@ fn parse_from_file(path: &str) -> io::Result<String> {
         let address_current_datum: u16 = u16::from_le_bytes(address_bytes);
 
         //move to the address previously read and parse the name and description from the datum
-        file.seek(SeekFrom::Start(address_current_datum as u64 + 4))?;
+        file.seek(SeekFrom::Start(address_current_datum as u64 + (DATA_POINTER_ADDRESS_SIZE as u64 * 2)))?;
 
-        let datum_name = util::parse_string(&mut file)?;
-        let datum_desc = util::parse_string(&mut file)?;
+        let datum_name = util::parse_string_until_null_byte(&mut file)?;
+        let datum_desc = util::parse_string_until_null_byte(&mut file)?;
 
         //add the item data to the item list
         items.push(Item {
@@ -92,7 +94,7 @@ fn parse_from_file(path: &str) -> io::Result<String> {
     }
 
     //serialize the finalized item list as json data
-    let json = serde_json::to_string_pretty(&items).unwrap();
+    let json = serde_json::to_string_pretty(&items)?;
 
     Ok(json)
 }
@@ -115,9 +117,9 @@ fn items_to_byte_data(items: Vec<Item>) -> io::Result<Vec<u8>> {
     let bar = ProgressBar::new(item_count as u64).with_style(style);
 
     for item in items {
-        if bytes.len() > 65535 {
+        if bytes.len() > u16::MAX as usize {
             return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
+                io::ErrorKind::InvalidData,
                 format!("t_item2 byte buffer exceeds 16-bit addressing limit 65535 (actual length: {}. Shorten text or reduce items.", bytes.len())
             ));
         }
@@ -128,7 +130,7 @@ fn items_to_byte_data(items: Vec<Item>) -> io::Result<Vec<u8>> {
 
         //reserve the name and desc address space for this item
         let item_data_address_pos = bytes.len();
-        bytes.resize(item_data_address_pos + 4, 0);
+        bytes.resize(item_data_address_pos + (DATA_POINTER_ADDRESS_SIZE * 2), 0);
 
         //encode the name and description in CP932
         let name_bytes = util::encode_string(&item.item_name)
@@ -225,7 +227,7 @@ mod tests {
             .expect("Description offset 65535 should fit");
 
         let desc_offset = u16::from_le_bytes([bytes[4], bytes[5]]);
-        assert_eq!(desc_offset, 65535);
+        assert_eq!(desc_offset, u16::MAX);
         assert_eq!(&bytes[usize::from(desc_offset)..], b"Restores HP\0");
 
         let err = items_to_byte_data(vec![item_with_name_length(65529)])

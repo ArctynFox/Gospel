@@ -22,3 +22,4 @@ file can end without a null byte to end string (FC DT02 book07)
 23 NN ... 46 denotes the image to use (persists)
 23 46 clears image
 23 NN 53 denotes a size change, this can happen in-line so it needs to be handled in the string
+23 NN 52 ... 23 denotes ruby text size. the text itself follows the 52 byte and ends at the 23 byte
